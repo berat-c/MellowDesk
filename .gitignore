@@ -10,3 +10,5 @@ dist/
 Backup*.py
 *Copy*.py
 *backup*.py
+test.json
+white.json

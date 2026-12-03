@@ -1,15 +1,20 @@
 import os
 import json
+import re
+import time
 import winreg
 import ctypes
-import tkinter as tk
-from tkinter import BooleanVar
-import tkinter.ttk as ttk
-from tkinter import filedialog, messagebox, colorchooser
-from PIL import Image, ImageTk
+from tkinter import filedialog, messagebox
+try:
+    import customtkinter as ctk
+except ImportError as exc:
+    raise SystemExit(
+        "CustomTkinter is required for this interface. Install dependencies with: "
+        "pip install customtkinter pillow"
+    ) from exc
+from PIL import Image, ImageDraw, ImageOps
 import subprocess
-from functools import partial
-import colorsys
+import threading
 
 # Utility Functions
 
@@ -92,166 +97,153 @@ def save_favorites(favorites):
 
 # Modern Color Picker with Favorites + Hue/Saturation
 def open_modern_color_picker(initial_color="#0078D7", callback=None):
-    popup = tk.Toplevel(root)
-    popup.title("Pick Color")
-    popup.geometry("400x480")
-    popup.configure(bg="#f9f9f9")
-    popup.resizable(False, False)
-    popup.transient(root)
-    popup.grab_set()
-
-    # Center popup
-    root.update_idletasks()
-    x = root.winfo_rootx() + root.winfo_width() // 2 - 200
-    y = root.winfo_rooty() + root.winfo_height() // 2 - 240
-    popup.geometry(f"+{x}+{y}")
-
-    # Persistent favorites
-    if not hasattr(open_modern_color_picker, "favorites"):
-        open_modern_color_picker.favorites = load_favorites()
-
-    color_var = tk.StringVar(value=initial_color if is_valid_hex(initial_color) else "#0078D7")
-
-    tk.Label(popup, text="Choose a color", bg="#f9f9f9", font=("Segoe UI", 11, "bold")).pack(pady=(12, 4))
-
-    preview = tk.Label(popup, bg=color_var.get(), width=22, height=2, relief="flat", bd=0)
-    preview.pack(pady=(6, 10))
-
-    # --- Hex entry
-    hex_frame = tk.Frame(popup, bg="#f9f9f9")
-    hex_frame.pack(pady=6)
-    tk.Label(hex_frame, text="Hex:", bg="#f9f9f9", font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
-
-    hex_entry = ttk.Entry(hex_frame, textvariable=color_var, width=12, justify="center")
-    hex_entry.pack(side="left")
-    hex_entry.focus_set()
-
-    warn_label = tk.Label(popup, text="", fg="#cc0000", bg="#f9f9f9", font=("Segoe UI", 9))
-    warn_label.pack()
-
-    def on_color_change(*_):
-        val = color_var.get().strip()
-        if is_valid_hex(val):
-            warn_label.config(text="")
-            preview.config(bg=val, text=val)
-        else:
-            warn_label.config(text="Enter a valid hex like #0078D7")
-
-    color_var.trace_add("write", on_color_change)
-
-    # --- Hue/Saturation canvas
-    sat_frame = tk.Frame(popup, bg="#f9f9f9")
-    sat_frame.pack(pady=12)
-
-    hue_canvas = tk.Canvas(sat_frame, width=300, height=20, bd=0, highlightthickness=1, relief="ridge")
-    hue_canvas.pack(pady=6)
-
-    # Draw hue gradient
-    for x in range(300):
-        rgb = colorsys.hsv_to_rgb(x/300.0, 1, 1)
-        hex_val = f"#{int(rgb[0]*255):02x}{int(rgb[1]*255):02x}{int(rgb[2]*255):02x}"
-        hue_canvas.create_line(x, 0, x, 20, fill=hex_val)
-
-    # Saturation/value square
-    sv_canvas = tk.Canvas(sat_frame, width=300, height=150, bd=0, highlightthickness=1, relief="ridge")
-    sv_canvas.pack()
-
-    hue_value = tk.DoubleVar(value=0)  # hue (0-1)
-    sat_value = tk.DoubleVar(value=1)  # saturation (0-1)
-    val_value = tk.DoubleVar(value=1)  # brightness (0-1)
-
-    def update_sv_square():
-        sv_canvas.delete("all")
-        for x in range(300):
-            for y in range(0, 150, 3):  # skip some pixels for performance
-                s = x / 300
-                v = 1 - (y / 150)
-                r, g, b = colorsys.hsv_to_rgb(hue_value.get(), s, v)
-                hex_val = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
-                sv_canvas.create_line(x, y, x, y+3, fill=hex_val)
-
-    update_sv_square()
-
-    def on_hue_click(event):
-        hue_value.set(event.x / 300.0)
-        update_sv_square()
-
-    def on_sv_click(event):
-        s = max(0, min(1, event.x / 300))
-        v = max(0, min(1, 1 - (event.y / 150)))
-        sat_value.set(s)
-        val_value.set(v)
-        r, g, b = colorsys.hsv_to_rgb(hue_value.get(), s, v)
-        hex_val = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
-        color_var.set(hex_val.upper())
-
-    hue_canvas.bind("<Button-1>", on_hue_click)
-    hue_canvas.bind("<B1-Motion>", on_hue_click)
-    sv_canvas.bind("<Button-1>", on_sv_click)
-    sv_canvas.bind("<B1-Motion>", on_sv_click)
-
-    # --- Favorites
-    tk.Label(popup, text="Favorites", bg="#f9f9f9", font=("Segoe UI", 10)).pack(pady=(12, 4))
-    fav_frame = tk.Frame(popup, bg="#f9f9f9")
-    fav_frame.pack()
-
-    def draw_favorites():
-        for w in fav_frame.winfo_children():
-            w.destroy()
-        for i, col in enumerate(open_modern_color_picker.favorites):
-            btn = tk.Button(fav_frame, bg=col, width=3, height=2, relief="flat",
-                            command=lambda c=col: color_var.set(c))
-            btn.grid(row=i // 10, column=i % 10, padx=4, pady=4)
-            add_hover_effect(btn, col)
-        if not open_modern_color_picker.favorites:
-            tk.Label(fav_frame, text="(No favorites yet)", bg="#f9f9f9", fg="gray").pack()
-
-    draw_favorites()
-
-    def add_to_favorites():
-        val = color_var.get()
-        if is_valid_hex(val) and val not in open_modern_color_picker.favorites:
-            open_modern_color_picker.favorites.append(val)
-            save_favorites(open_modern_color_picker.favorites)
-            draw_favorites()
-
-    # --- Buttons
-    btn_frame = tk.Frame(popup, bg="#f9f9f9"); btn_frame.pack(pady=12)
-
-    fav_btn = tk.Button(btn_frame, text="Add to Favorites", bg="#0078d7", fg="white",
-                        relief="flat", command=add_to_favorites)
-    fav_btn.pack(side="left", padx=6)
-
-    def do_ok():
-        if not is_valid_hex(color_var.get()):
-            warn_label.config(text="Enter a valid hex like #0078D7")
-            return
-        if callback:
-            callback(color_var.get())
-        popup.destroy()
-
-    ok_btn = tk.Button(btn_frame, text="OK", command=do_ok, bg="#28a745", fg="white", relief="flat", width=10)
-    ok_btn.pack(side="left", padx=6)
-
-    cancel_btn = tk.Button(btn_frame, text="Cancel", command=popup.destroy, bg="#e6e6e6", relief="flat", width=10)
-    cancel_btn.pack(side="left", padx=6)
+    ui.open_color_picker(initial_color, callback)
 
 # Wallpaper Engine Integration
 
 wallpaper_engine_path_file = "wallpaper_engine_path.txt"
+_live_we_info = None
+
+def _read_we_registry_values():
+    values = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\WallpaperEngine") as key:
+            for index in range(winreg.QueryInfoKey(key)[1]):
+                name, value, _ = winreg.EnumValue(key, index)
+                if isinstance(value, str):
+                    values[name.lower()] = os.path.expandvars(os.path.expanduser(value.strip()))
+    except OSError:
+        pass
+    return values
+
+def _steam_library_paths():
+    roots = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            steam_path, _ = winreg.QueryValueEx(key, "SteamPath")
+            if isinstance(steam_path, str) and steam_path.strip():
+                roots.append(os.path.normpath(os.path.expandvars(steam_path.strip())))
+    except OSError:
+        pass
+
+    libraries = []
+    for root in roots:
+        if root not in libraries:
+            libraries.append(root)
+        vdf_path = os.path.join(root, "steamapps", "libraryfolders.vdf")
+        try:
+            with open(vdf_path, "r", encoding="utf-8-sig") as file:
+                content = file.read()
+            for value in re.findall(r'"(?:path|\d+)"\s*"([^"]+)"', content):
+                library = os.path.normpath(value.replace("\\\\", "\\"))
+                if library not in libraries:
+                    libraries.append(library)
+        except OSError:
+            continue
+    return libraries
+
+def _saved_we_path():
+    try:
+        with open(wallpaper_engine_path_file, "r", encoding="utf-8-sig") as file:
+            path = os.path.expandvars(os.path.expanduser(file.read().strip().strip('"')))
+        return os.path.normpath(path) if path else None
+    except OSError:
+        return None
+
+def _get_running_we_exe_path():
+    """Find Wallpaper Engine's exact running executable path using Toolhelp APIs."""
+    try:
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD)]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        invalid_handle = ctypes.c_void_p(-1).value
+        if snapshot == invalid_handle:
+            return None
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            has_entry = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while has_entry:
+                image_name = entry.szExeFile.lower()
+                if image_name in ("wallpaper64.exe", "wallpaper32.exe"):
+                    process = kernel32.OpenProcess(0x1000, False, entry.th32ProcessID)
+                    if process:
+                        try:
+                            buffer = ctypes.create_unicode_buffer(32768)
+                            length = wintypes.DWORD(len(buffer))
+                            if kernel32.QueryFullProcessImageNameW(
+                                    process, 0, buffer, ctypes.byref(length)):
+                                return os.path.normpath(buffer.value)
+                        finally:
+                            kernel32.CloseHandle(process)
+                has_entry = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    return None
+
+def _steam_we_config_paths():
+    for library in _steam_library_paths():
+        yield os.path.join(library, "steamapps", "common", "wallpaper_engine", "config.json")
 
 def get_wallpaper_engine_exe():
-    default_path = r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe"
-    if os.path.isfile(default_path):
-        return default_path
-    if os.path.exists(wallpaper_engine_path_file):
-        try:
-            with open(wallpaper_engine_path_file, "r", encoding="utf-8") as f:
-                path = f.read().strip()
-                if os.path.isfile(path):
-                    return path
-        except Exception:
-            pass
+    saved_path = _saved_we_path()
+    if saved_path and os.path.isfile(saved_path):
+        if saved_path.lower().endswith(".exe"):
+            return saved_path
+        if os.path.basename(saved_path).lower() == "config.json":
+            for executable in ("wallpaper64.exe", "wallpaper32.exe"):
+                candidate = os.path.join(os.path.dirname(saved_path), executable)
+                if os.path.isfile(candidate):
+                    return candidate
+
+    running_path = _get_running_we_exe_path()
+    if running_path and os.path.isfile(running_path):
+        return running_path
+
+    for config_path in _steam_we_config_paths():
+        for executable in ("wallpaper64.exe", "wallpaper32.exe"):
+            candidate = os.path.join(os.path.dirname(config_path), executable)
+            if os.path.isfile(candidate):
+                return candidate
+
+    registry_values = _read_we_registry_values()
+    install_path = registry_values.get("installpath")
+    if install_path:
+        for executable in ("wallpaper64.exe", "wallpaper32.exe"):
+            candidate = os.path.join(install_path, executable)
+            if os.path.isfile(candidate):
+                return candidate
+    standard_dir = r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine"
+    for executable in ("wallpaper64.exe", "wallpaper32.exe"):
+        candidate = os.path.join(standard_dir, executable)
+        if os.path.isfile(candidate):
+            return candidate
     return None
 
 def prompt_for_wallpaper_engine():
@@ -270,7 +262,8 @@ def launch_wallpaper_engine():
     if exe_path:
         try:
             subprocess.Popen([exe_path],
-                             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+                             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) |
+                             getattr(subprocess, "CREATE_NO_WINDOW", 0),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             messagebox.showerror("Error", f"Failed to launch Wallpaper Engine:\n{e}")
@@ -278,32 +271,289 @@ def launch_wallpaper_engine():
         messagebox.showwarning("Wallpaper Engine Not Found", "Could not find or launch Wallpaper Engine.")
 
 def get_wallpaper_engine_config_path():
-    exe_path = get_wallpaper_engine_exe()
-    if exe_path:
-        exe_dir = os.path.dirname(exe_path)
-        steam_config = os.path.join(exe_dir, "config.json")
-        if os.path.exists(steam_config):
-            return steam_config
-    doc_config = os.path.expanduser(r"~\Documents\Wallpaper Engine\config.json")
-    if os.path.exists(doc_config):
-        return doc_config
-    doc_startup = os.path.expanduser(r"~\Documents\Wallpaper Engine\startup.json")
-    if os.path.exists(doc_startup):
-        return doc_startup
-    if exe_path:
-        return os.path.join(os.path.dirname(exe_path), "config.json")
+    saved_path = _saved_we_path()
+    if saved_path and os.path.isfile(saved_path):
+        if os.path.basename(saved_path).lower() == "config.json":
+            return saved_path
+        if saved_path.lower().endswith(".exe"):
+            custom_config = os.path.join(os.path.dirname(saved_path), "config.json")
+            if os.path.isfile(custom_config):
+                return custom_config
+
+    running_path = _get_running_we_exe_path()
+    if running_path:
+        live_config = os.path.join(os.path.dirname(running_path), "config.json")
+        if os.path.isfile(live_config):
+            return live_config
+
+    for candidate in _steam_we_config_paths():
+        if os.path.isfile(candidate):
+            return candidate
+
+    registry_values = _read_we_registry_values()
+    install_path = registry_values.get("installpath")
+    if install_path:
+        registry_config = os.path.join(install_path, "config.json")
+        if os.path.isfile(registry_config):
+            return registry_config
+    standard_config = os.path.join(
+        r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine", "config.json")
+    if os.path.isfile(standard_config):
+        return standard_config
     return None
 
-def read_we_config():
-    path = get_wallpaper_engine_config_path()
-    if not path or not os.path.exists(path):
+def read_we_config(path=None):
+    path = path or get_wallpaper_engine_config_path()
+    if not path:
         return None
+    for attempt in range(3):
+        try:
+            with open(path, "r", encoding="utf-8-sig") as file:
+                parsed = json.load(file)
+            return parsed if isinstance(parsed, dict) else None
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            if attempt < 2:
+                time.sleep(0.1)
+    return None
+
+def resolve_we_wallpaper_info(target_path):
+    """Resolve a Wallpaper Engine project path or file within a project folder."""
+    if not isinstance(target_path, str) or not target_path.strip():
+        return None
+    target_path = os.path.abspath(os.path.expanduser(target_path.strip()))
+    if os.path.basename(target_path).lower() == "project.json":
+        project_json = target_path
+        project_dir = os.path.dirname(target_path)
+    else:
+        project_dir = target_path if os.path.isdir(target_path) else os.path.dirname(target_path)
+        project_json = os.path.join(project_dir, "project.json")
+        current = project_dir
+        while not os.path.isfile(project_json):
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+            candidate = os.path.join(current, "project.json")
+            if os.path.isfile(candidate):
+                project_dir, project_json = current, candidate
+                break
+
+    if not os.path.isdir(project_dir):
+        return None
+    project_data = {}
+    for attempt in range(3):
+        try:
+            with open(project_json, "r", encoding="utf-8-sig") as file:
+                data = json.load(file)
+            if isinstance(data, dict):
+                project_data = data
+            break
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            if attempt < 2:
+                time.sleep(0.1)
+
+    title = project_data.get("title")
+    if not isinstance(title, str) or not title.strip():
+        title = os.path.basename(os.path.normpath(project_dir)) or "Wallpaper Engine wallpaper"
+    wallpaper_type = project_data.get("type", "Unknown")
+    if not isinstance(wallpaper_type, str) or not wallpaper_type.strip():
+        wallpaper_type = "Unknown"
+
+    preview_path = None
+    preview_name = project_data.get("preview")
+    if isinstance(preview_name, str) and preview_name.strip():
+        candidate = os.path.abspath(os.path.join(project_dir, preview_name.strip()))
+        try:
+            if os.path.commonpath((project_dir, candidate)) == project_dir and os.path.isfile(candidate):
+                preview_path = candidate
+        except ValueError:
+            pass
+    if not preview_path:
+        try:
+            by_lower_name = {name.lower(): name for name in os.listdir(project_dir)}
+            for name in ("preview.jpg", "preview.png", "preview.gif"):
+                actual_name = by_lower_name.get(name)
+                if actual_name:
+                    preview_path = os.path.join(project_dir, actual_name)
+                    break
+        except OSError:
+            pass
+
+    workshop_id = project_data.get("workshopid", project_data.get("workshop_id"))
+    if workshop_id is None:
+        for folder in (os.path.basename(project_dir), os.path.basename(os.path.dirname(project_dir))):
+            if folder.isdigit():
+                workshop_id = folder
+                break
+    return {
+        "title": title.strip(),
+        "type": wallpaper_type.strip().title(),
+        "project_path": project_json,
+        "preview_image_path": preview_path,
+        "workshop_id": str(workshop_id) if workshop_id is not None else "",
+    }
+
+def _case_insensitive_get(mapping, name, default=None):
+    if not isinstance(mapping, dict):
+        return default
+    name = name.lower()
+    return next((value for key, value in mapping.items()
+                 if str(key).lower() == name), default)
+
+def get_active_we_wallpaper_path(config=None):
+    config = config if isinstance(config, dict) else read_we_config()
+    if not isinstance(config, dict):
+        return None
+    user_configs = [config]
+    user_configs.extend(value for value in config.values() if isinstance(value, dict))
+    selections = []
+    seen_selections = set()
+    for user_config in user_configs:
+        general = _case_insensitive_get(user_config, "general", {})
+        wallpaper_config = _case_insensitive_get(general, "wallpaperconfig", {})
+        selected = _case_insensitive_get(wallpaper_config, "selectedwallpapers", {})
+        if isinstance(selected, dict) and id(selected) not in seen_selections:
+            seen_selections.add(id(selected))
+            selections.append(selected)
+
+    monitor_entries = []
+    for selected in selections:
+        for monitor, entry in selected.items():
+            monitor_text = str(monitor)
+            normalized_monitor = monitor_text.lower()
+            match = re.search(r"\d+", monitor_text)
+            if normalized_monitor == "monitor0":
+                priority = 0
+            elif normalized_monitor == "monitor1":
+                priority = 1
+            elif normalized_monitor == "primary":
+                priority = 2
+            else:
+                priority = 3
+            monitor_entries.append((priority, int(match.group()) if match else 999, entry))
+    monitor_entries.sort(key=lambda item: (item[0], item[1]))
+
+    config_path = get_wallpaper_engine_config_path()
+    base_dirs = []
+    if config_path:
+        config_dir = os.path.dirname(config_path)
+        base_dirs.extend((config_dir, os.path.dirname(config_dir)))
+    running_path = _get_running_we_exe_path()
+    if running_path:
+        running_dir = os.path.dirname(running_path)
+        base_dirs.extend((running_dir, os.path.dirname(running_dir)))
+    for path in _steam_we_config_paths():
+        install_dir = os.path.dirname(path)
+        steamapps_dir = os.path.dirname(os.path.dirname(install_dir))
+        base_dirs.extend((install_dir, steamapps_dir,
+                          os.path.join(steamapps_dir, "workshop", "content", "431960")))
+    base_dirs = list(dict.fromkeys(os.path.normpath(path) for path in base_dirs))
+
+    fallback_path = None
+    for _, _, entry in monitor_entries:
+        candidates = []
+        if isinstance(entry, str) and entry.strip():
+            candidates.append(entry.strip())
+        elif isinstance(entry, dict):
+            for field in ("file", "path", "project", "project_path", "wallpaper"):
+                value = _case_insensitive_get(entry, field)
+                if isinstance(value, str) and value.strip():
+                    candidates.append(value)
+        for raw_path in candidates:
+            normalized = os.path.normpath(os.path.expandvars(
+                os.path.expanduser(raw_path.strip().replace("/", os.sep).replace("\\", os.sep))))
+            path_options = [normalized] if os.path.isabs(normalized) else [
+                os.path.abspath(os.path.join(base_dir, normalized)) for base_dir in base_dirs]
+            if not os.path.isabs(normalized) and not base_dirs:
+                path_options = [os.path.abspath(normalized)]
+            for path in path_options:
+                current = path if os.path.isdir(path) else os.path.dirname(path)
+                allowed_roots = []
+                for base_dir in base_dirs:
+                    try:
+                        if os.path.commonpath((base_dir, os.path.abspath(path))) == base_dir:
+                            allowed_roots.append(base_dir)
+                    except ValueError:
+                        continue
+                allowed_root = max(allowed_roots, key=len) if allowed_roots else None
+                for _ in range(12):
+                    if not current or not os.path.isdir(current):
+                        break
+                    project_json = os.path.join(current, "project.json")
+                    if os.path.isfile(project_json):
+                        return os.path.normpath(project_json)
+                    if allowed_root and os.path.normcase(current) == os.path.normcase(allowed_root):
+                        break
+                    parent = os.path.dirname(current)
+                    if parent == current:
+                        break
+                    current = parent
+                if fallback_path is None and os.path.exists(path):
+                    fallback_path = os.path.normpath(path)
+    return fallback_path
+
+def is_wallpaper_engine_running():
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        print("Failed to read Wallpaper Engine config:", e)
-        return None
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq wallpaper64.exe", "/NH"],
+            capture_output=True, text=True, timeout=4, creationflags=flags, check=False)
+        if "wallpaper64.exe" in result.stdout.lower():
+            return True
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq wallpaper32.exe", "/NH"],
+            capture_output=True, text=True, timeout=4, creationflags=flags, check=False)
+        return "wallpaper32.exe" in result.stdout.lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+def _we_process_flags():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+def apply_we_wallpaper_async(info):
+    project_path = info.get("project_path") if isinstance(info, dict) else None
+    if not project_path:
+        update_status("Wallpaper Engine project path is missing", is_error=True)
+        return
+    update_status(f"Applying Wallpaper Engine wallpaper: {info.get('title', 'Wallpaper')}…", True)
+
+    def apply_in_background():
+        try:
+            exe_path = get_wallpaper_engine_exe()
+            if not exe_path:
+                raise FileNotFoundError("Wallpaper Engine was not found. Check its install path.")
+            if not os.path.isfile(project_path):
+                raise FileNotFoundError(f"Wallpaper project was not found: {project_path}")
+            if not is_wallpaper_engine_running():
+                subprocess.Popen([exe_path], creationflags=_we_process_flags(),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not is_wallpaper_engine_running():
+                    time.sleep(0.25)
+            subprocess.Popen(
+                [exe_path, "-control", "openWallpaper", "-file", project_path],
+                creationflags=_we_process_flags(), stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            message = f"Wallpaper Engine command sent: {info.get('title', 'Wallpaper')}"
+            root.after(0, lambda: update_status(message))
+        except Exception as error:
+            root.after(0, lambda detail=str(error): update_status(
+                f"Wallpaper Engine apply failed: {detail}", is_error=True))
+
+    threading.Thread(target=apply_in_background, daemon=True).start()
+
+def load_wallpaper_image(path, size):
+    """Load a static frame and crop it to the requested 16:9 preview size."""
+    with Image.open(path) as source:
+        if (source.format or "").upper() == "GIF":
+            source.seek(0)
+        image = ImageOps.fit(source.convert("RGB"), size,
+                             method=Image.Resampling.LANCZOS).convert("RGBA")
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1),
+                                           radius=9, fill=255)
+    image.putalpha(mask)
+    return image
 
 def write_we_config(config_dict):
     path = get_wallpaper_engine_config_path()
@@ -463,7 +713,8 @@ def list_valid_presets():
                 continue
     return sorted(files)
 
-def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors):
+def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors,
+                wallpaper_engine_info=None):
     preset_files = list_valid_presets()
     if len(preset_files) >= PRESET_LIMIT:
         messagebox.showerror("Limit Reached", f"You can only save up to {PRESET_LIMIT} presets.")
@@ -474,21 +725,24 @@ def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors):
         return
 
     def show_custom_preset_naming_popup():
-        popup = tk.Toplevel(root)
+        popup = ctk.CTkToplevel(root)
         popup.title("Save Preset")
-        popup.geometry("320x160")
-        popup.configure(bg="#f9f9f9")
+        ui.apply_window_icon(popup)
+        popup.geometry("360x190")
+        popup.configure(fg_color="#111318")
         popup.resizable(False, False)
         popup.transient(root)
         popup.grab_set()
 
-        x = root.winfo_rootx() + root.winfo_width() // 2 - 160
-        y = root.winfo_rooty() + root.winfo_height() // 2 - 80
+        x = root.winfo_rootx() + root.winfo_width() // 2 - 180
+        y = root.winfo_rooty() + root.winfo_height() // 2 - 95
         popup.geometry(f"+{x}+{y}")
 
-        tk.Label(popup, text="Enter a name for your preset:", bg="#f9f9f9", font=("Segoe UI", 10)).pack(pady=(15, 6))
-        entry = ttk.Entry(popup, font=("Segoe UI", 10), justify="center", width=26)
-        entry.pack(pady=6, ipadx=6)
+        ctk.CTkLabel(popup, text="Name this preset", text_color="#F3F4F6",
+                     font=("Segoe UI", 15, "bold")).pack(pady=(18, 8))
+        entry = ctk.CTkEntry(popup, font=("Segoe UI", 12), width=290,
+                             placeholder_text="e.g. Midnight blue")
+        entry.pack(pady=4)
         entry.focus_set()
 
         def on_confirm():
@@ -496,11 +750,18 @@ def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors):
             if name:
                 filename = f"{name}.json"
                 if os.path.exists(filename):
-                    if not messagebox.askyesno("Overwrite?", f"'{name}' already exists.\nDo you want to overwrite it?"):
+                    if not messagebox.askyesno("Overwrite?", f"'{name}' already exists.\nDo you want to overwrite it?", parent=popup):
                         return
                 preset_data = {
                     "accent_color": accent_color,
                     "wallpaper": wallpaper,
+                    "wallpaper_engine": wallpaper_engine_info,
+                    "wallpaper_engine_project_path": (
+                        wallpaper_engine_info.get("project_path")
+                        if isinstance(wallpaper_engine_info, dict) else ""),
+                    "wallpaper_engine_title": (
+                        wallpaper_engine_info.get("title")
+                        if isinstance(wallpaper_engine_info, dict) else ""),
                     "optional_colors": optional_colors,
                     "control_panel_colors": control_panel_colors,
                     "we_config": read_we_config()
@@ -518,18 +779,17 @@ def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors):
         def on_cancel():
             popup.destroy()
 
-        button_frame = tk.Frame(popup, bg="#f9f9f9")
+        button_frame = ctk.CTkFrame(popup, fg_color="transparent")
         button_frame.pack(pady=(12, 10))
 
-        confirm_btn = tk.Button(button_frame, text="Save", command=on_confirm, font=("Segoe UI", 10), bg="#0078D4",
-                                fg="white", relief="flat", width=10)
-        confirm_btn.pack(side="left", padx=6)
-        add_hover_effect(confirm_btn, "#0078D4")
-
-        cancel_btn = tk.Button(button_frame, text="Cancel", command=on_cancel, font=("Segoe UI", 10), bg="#e0e0e0",
-                               relief="flat", width=10)
-        cancel_btn.pack(side="left", padx=6)
-        add_hover_effect(cancel_btn, "#e0e0e0")
+        ctk.CTkButton(button_frame, text="Save preset", command=on_confirm,
+                  font=("Segoe UI", 11, "bold"), fg_color="#4F6BED",
+                  hover_color="#405BD4", width=124, height=35,
+                  corner_radius=8).pack(side="left", padx=6)
+        ctk.CTkButton(button_frame, text="Cancel", command=on_cancel,
+                  font=("Segoe UI", 11), fg_color="#222733",
+                  hover_color="#2B3140", width=100, height=35,
+                  corner_radius=8).pack(side="left", padx=6)
 
     show_custom_preset_naming_popup()
 
@@ -552,129 +812,103 @@ def delete_preset(preset_file):
             messagebox.showerror("Error", f"Failed to delete preset:\n{e}")
 
 def apply_preset(preset_file):
-    we_exe = get_wallpaper_engine_exe()
-    if we_exe:
-        subprocess.Popen([we_exe], creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # Ensure WE is running
-
     preset = load_preset(preset_file)
-    if preset:
-        # Restore WE config first if any
-        if "we_config" in preset and preset["we_config"]:
-            try:
-                write_we_config(preset["we_config"])
-                we_exe = get_wallpaper_engine_exe()
-                if we_exe:
-                    reload_wallpaper_engine(we_exe)
-            except Exception as e:
-                messagebox.showerror("Error", f"Failed to restore Wallpaper Engine config:\n{e}")
+    if not preset:
+        return
 
-        accent_color = preset.get("accent_color", "").strip()
-        wallpaper = preset.get("wallpaper", "").strip()
-        optional_colors = preset.get("optional_colors", [""] * 5)
-        cp_colors = preset.get("control_panel_colors", {})
+    accent_color = str(preset.get("accent_color", "")).strip()
+    wallpaper = str(preset.get("wallpaper", "")).strip()
+    optional_colors = preset.get("optional_colors", [""] * 5)
+    cp_colors = preset.get("control_panel_colors", {})
+    saved_we_info = preset.get("wallpaper_engine")
+    saved_we_path = preset.get("wallpaper_engine_project_path", "")
+    if isinstance(saved_we_info, dict):
+        saved_we_path = saved_we_info.get("project_path") or saved_we_path
+    if ("wallpaper_engine" not in preset and not saved_we_path and not wallpaper and
+            isinstance(preset.get("we_config"), dict)):
+        saved_we_path = get_active_we_wallpaper_path(preset["we_config"])
+    wallpaper_engine_info = resolve_we_wallpaper_info(saved_we_path) if saved_we_path else None
+    if wallpaper_engine_info and isinstance(saved_we_info, dict):
+        if saved_we_info.get("title"):
+            wallpaper_engine_info["title"] = saved_we_info["title"]
+        if saved_we_info.get("type"):
+            wallpaper_engine_info["type"] = saved_we_info["type"]
 
-        if not is_valid_hex(accent_color):
-            messagebox.showerror("Error", "Invalid accent color in preset.")
-            return
+    if not is_valid_hex(accent_color):
+        messagebox.showerror("Error", "Invalid accent color in preset.")
+        return
 
-        # UI sync
-        selected_color.set(accent_color)
-        preview_label.config(bg=accent_color, text=f"Preview: {accent_color}")
+    # UI sync
+    selected_color.set(accent_color)
+    update_accent_ui(accent_color)
 
-        for i, color in enumerate(optional_colors):
-            optional_color_vars[i].set(color)
-            optional_preview_labels[i].config(bg=color if is_valid_hex(color) else "#dcdcdc",
-                                              text=color if is_valid_hex(color) else "Not set")
+    for i, color in enumerate(optional_colors):
+        if i >= len(optional_color_vars):
+            break
+        optional_color_vars[i].set(color)
+        update_color_row("optional", i)
 
-        # Control Panel colors
-        for key in control_panel_color_vars.keys():
-            rgb = cp_colors.get(key, "")
-            control_panel_color_vars[key].set(rgb)
-            hx = rgb_string_to_hex(rgb) if rgb else "#dcdcdc"
-            control_panel_preview_labels[key].config(bg=hx if is_valid_hex(hx) else "#dcdcdc",
-                                                     text=rgb if rgb else "Not set")
+    # Control Panel colors
+    for key in control_panel_color_vars.keys():
+        rgb = cp_colors.get(key, "")
+        control_panel_color_vars[key].set(rgb)
+        update_color_row("control_panel", key)
 
-        # Apply
-        set_accent_color(reverse_hex(accent_color))
-        set_accent_palette(accent_color, optional_colors)
+    # Apply
+    set_accent_color(reverse_hex(accent_color))
+    set_accent_palette(accent_color, optional_colors)
 
-        # Write Control Panel colors
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Colors", 0, winreg.KEY_SET_VALUE) as key:
-                for k, v in cp_colors.items():
-                    if v:
-                        winreg.SetValueEx(key, k, 0, winreg.REG_SZ, v)
-        except Exception as e:
-            messagebox.showerror("Error", f"Failed to set Control Panel colors:\n{e}")
+    # Write Control Panel colors
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Colors", 0, winreg.KEY_SET_VALUE) as key:
+            for k, v in cp_colors.items():
+                if v:
+                    winreg.SetValueEx(key, k, 0, winreg.REG_SZ, v)
+    except Exception as e:
+        messagebox.showerror("Error", f"Failed to set Control Panel colors:\n{e}")
 
-        if wallpaper:
-            set_wallpaper(wallpaper)
-            wallpaper_path.set(wallpaper)
-            wallpaper_label.config(text=os.path.basename(wallpaper))
-            display_wallpaper_preview(wallpaper)
-        else:
-            wallpaper_path.set("")
-            wallpaper_label.config(text="No file selected")
-            wallpaper_preview_label.config(image="")
-            wallpaper_preview_label.image = None
+    if wallpaper_engine_info:
+        set_we_wallpaper_selection(wallpaper_engine_info, "saved")
+        apply_we_wallpaper_async(wallpaper_engine_info)
+    elif wallpaper and os.path.isfile(wallpaper):
+        set_static_wallpaper(wallpaper)
+        set_wallpaper(wallpaper)
+    else:
+        clear_wallpaper_selection(refresh_status=False)
 
-        restart_explorer_smooth()
-        messagebox.showinfo("Preset Applied", f"Applied preset: {os.path.splitext(preset_file)[0]}")
+    restart_explorer_smooth()
+    update_status(f"Applied preset: {os.path.splitext(preset_file)[0]}")
+    messagebox.showinfo("Preset Applied", f"Applied preset: {os.path.splitext(preset_file)[0]}")
 
 def update_preset_viewer():
-    for widget in preset_frame.winfo_children():
-        widget.destroy()
-
-    preset_files = list_valid_presets()
-    preset_count_label.config(text=f"Saved Presets ({len(preset_files)}/{PRESET_LIMIT})")
-
-    for i, preset_file in enumerate(preset_files):
-        preset_name = os.path.splitext(preset_file)[0]
-
-        row = tk.Frame(preset_frame, bg="#f3f3f3")
-        row.grid(row=i // 2, column=i % 2, padx=6, pady=6, sticky="w")
-
-        btn = tk.Button(row, text=preset_name, width=22, height=2, bg="#e0e0e0",
-                        font=("Segoe UI", 9), relief="flat",
-                        command=lambda pf=preset_file: apply_preset(pf))
-        btn.pack(side="left", padx=(0, 6))
-        add_hover_effect(btn, "#e0e0e0")
-
-        del_btn = tk.Button(row, text="X", bg="#E81123", fg="white", relief="flat", width=2,
-                            command=lambda pf=preset_file: delete_preset(pf))
-        del_btn.pack(side="left")
-        add_hover_effect(del_btn, "#E81123")
+    ui.refresh_presets()
 
 # GUI Callbacks
 
 def choose_accent_color():
+    def on_pick(color):
+        selected_color.set(color)
+        update_accent_ui(color)
+    open_modern_color_picker(initial_color=selected_color.get() or "#4F6BED", callback=on_pick)
+
+def choose_optional_color(index, initial_color=None):
+    def on_pick(color):
+        optional_color_vars[index].set(color)
+        update_color_row("optional", index)
     open_modern_color_picker(
-        initial_color=selected_color.get() or "#0078D7",
-        callback=lambda c: (
-            selected_color.set(c),
-            preview_label.config(bg=c, text=f"Preview: {c}")
-        )
+        initial_color=initial_color or optional_color_vars[index].get() or "#4F6BED",
+        callback=on_pick
     )
 
-def choose_optional_color(index):
-    open_modern_color_picker(
-        initial_color=optional_color_vars[index].get() or "#0078D7",
-        callback=lambda c: (
-            optional_color_vars[index].set(c),
-            optional_preview_labels[index].config(bg=c, text=c)
-        )
-    )
-
-def choose_control_panel_color(key_name):
+def choose_control_panel_color(key_name, initial_color=None):
     # initial from current var -> hex
     current_rgb = control_panel_color_vars[key_name].get()
-    initial_hex = rgb_string_to_hex(current_rgb) if current_rgb else "#0078D7"
+    initial_hex = initial_color or (rgb_string_to_hex(current_rgb) if current_rgb else "#0078D7")
 
     def on_pick(hex_color):
         rgb_string = hex_to_rgb_string(hex_color)
         control_panel_color_vars[key_name].set(rgb_string)
-        control_panel_preview_labels[key_name].config(bg=hex_color, text=rgb_string)
+        update_color_row("control_panel", key_name)
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Colors", 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, key_name, 0, winreg.REG_SZ, rgb_string)
@@ -684,23 +918,153 @@ def choose_control_panel_color(key_name):
     open_modern_color_picker(initial_color=initial_hex, callback=on_pick)
 
 def choose_wallpaper():
-    path = filedialog.askopenfilename(title="Select Wallpaper", filetypes=[("Image Files", "*.jpg *.png *.bmp")])
+    path = filedialog.askopenfilename(
+        title="Select Wallpaper",
+        filetypes=[("Image Files", "*.jpg *.jpeg *.png *.bmp *.gif")])
     if path:
-        wallpaper_path.set(path)
-        wallpaper_label.config(text=os.path.basename(path))
-        display_wallpaper_preview(path)
+        set_static_wallpaper(path)
 
-def display_wallpaper_preview(path):
-    try:
-        img = Image.open(path)
-        img.thumbnail((300, 200))
-        img_tk = ImageTk.PhotoImage(img)
-        wallpaper_preview_label.config(image=img_tk, text="", bg="#dcdcdc")
-        wallpaper_preview_label.image = img_tk
-    except Exception as e:
-        wallpaper_preview_label.config(text="Preview failed", image="", fg="red", bg="#dcdcdc")
-        wallpaper_preview_label.image = None
-        messagebox.showerror("Error", f"Could not preview image:\n{e}")
+def set_static_wallpaper(path):
+    wallpaper_path.set(path)
+    wallpaper_engine_project_path.set("")
+    ui.set_wallpaper_details(os.path.basename(path), "static")
+    ui.set_wallpaper_engine_status(_live_we_info, state="live", selected=False)
+    display_wallpaper_preview(path)
+
+def set_we_wallpaper_selection(info, state="live", thumbnail_image=None):
+    if not isinstance(info, dict):
+        clear_wallpaper_selection(refresh_status=False)
+        return
+    resolved = resolve_we_wallpaper_info(
+        info.get("project_path") or info.get("preview_image_path") or "")
+    if resolved:
+        for field in ("title", "type", "workshop_id", "preview_image_path"):
+            if not resolved.get(field) and info.get(field):
+                resolved[field] = info[field]
+        info = resolved
+    if thumbnail_image is None and info.get("preview_image_path"):
+        try:
+            thumbnail_image = load_wallpaper_image(info["preview_image_path"], (64, 36))
+        except (OSError, ValueError):
+            thumbnail_image = None
+    wallpaper_path.set("")
+    wallpaper_engine_project_path.set(info.get("project_path", ""))
+    ui.set_wallpaper_details(info.get("title", "Wallpaper Engine wallpaper"),
+                             "wallpaper_engine")
+    thumbnail_ref = (ctk.CTkImage(light_image=thumbnail_image, dark_image=thumbnail_image,
+                                  size=(64, 36)) if thumbnail_image else None)
+    ui.set_wallpaper_engine_status(info, state=state, selected=True, image=thumbnail_ref)
+    display_wallpaper_preview(info.get("preview_image_path"), info=info,
+                              status_state=state, selected=True,
+                              thumbnail_image=thumbnail_image)
+
+def clear_wallpaper_selection(refresh_status=True):
+    wallpaper_path.set("")
+    wallpaper_engine_project_path.set("")
+    ui.set_wallpaper_details()
+    ui.set_wallpaper_preview(text="No wallpaper selected")
+    ui.set_wallpaper_engine_status(_live_we_info, state="live", selected=False)
+    if refresh_status:
+        refresh_wallpaper_engine(select=False)
+
+def display_wallpaper_preview(path, info=None, status_state="live", selected=False,
+                              thumbnail_image=None):
+    global _preview_generation
+    _preview_generation = getattr(display_wallpaper_preview, "generation", 0) + 1
+    display_wallpaper_preview.generation = _preview_generation
+    request_id = _preview_generation
+    if path:
+        ui.set_wallpaper_preview(text="Loading preview…")
+    else:
+        ui.set_wallpaper_preview(text="Preview unavailable")
+
+    def load_thumbnail():
+        image = None
+        thumbnail = thumbnail_image
+        preview_error = None
+        try:
+            if path:
+                image = load_wallpaper_image(path, (360, 203))
+        except Exception as error:
+            preview_error = error
+        if thumbnail is None and info and info.get("preview_image_path"):
+            try:
+                thumbnail = load_wallpaper_image(info["preview_image_path"], (64, 36))
+            except Exception:
+                thumbnail = None
+        root.after(0, lambda: finish_preview(
+            image, thumbnail, preview_error, request_id, info, status_state, selected))
+
+    def finish_preview(image, thumbnail, error, generation, we_info, state, is_selected):
+        if generation != display_wallpaper_preview.generation:
+            return
+        if error is not None:
+            ui.set_wallpaper_preview(text="Preview unavailable")
+            if not we_info:
+                update_status(f"Wallpaper preview unavailable: {error}", is_error=True)
+        elif image is not None:
+            image_ref = ctk.CTkImage(light_image=image, dark_image=image, size=(360, 203))
+            ui.set_wallpaper_preview(image_ref)
+        if we_info:
+            thumbnail_ref = (ctk.CTkImage(light_image=thumbnail, dark_image=thumbnail,
+                                          size=(64, 36)) if thumbnail else None)
+            ui.set_wallpaper_engine_status(we_info, state=state,
+                                          selected=is_selected, image=thumbnail_ref)
+
+    threading.Thread(target=load_thumbnail, daemon=True).start()
+
+def refresh_wallpaper_engine(select=False):
+    if select:
+        update_status("Syncing the active Wallpaper Engine wallpaper…", True)
+
+    def inspect_active_wallpaper():
+        info = None
+        error_message = ""
+        thumbnail = None
+        try:
+            config_path = get_wallpaper_engine_config_path()
+            if not config_path or not os.path.isfile(config_path):
+                error_message = (
+                    "Wallpaper Engine config.json not found — click Wallpaper Engine to locate it")
+            else:
+                config = read_we_config(config_path)
+                if not isinstance(config, dict):
+                    error_message = "Wallpaper Engine config.json could not be read"
+                active_path = get_active_we_wallpaper_path(config) if isinstance(config, dict) else None
+                if active_path:
+                    info = resolve_we_wallpaper_info(active_path)
+                if not info and not error_message:
+                    error_message = "No active Wallpaper Engine wallpaper was found"
+                if info and info.get("preview_image_path"):
+                    try:
+                        thumbnail = load_wallpaper_image(
+                            info["preview_image_path"], (64, 36))
+                    except Exception:
+                        thumbnail = None
+        except Exception as error:
+            error_message = str(error)
+        root.after(0, lambda: finish_sync(info, thumbnail, error_message, select))
+
+    def finish_sync(info, thumbnail, error_message, should_select):
+        global _live_we_info
+        _live_we_info = info
+        if should_select and info:
+            set_we_wallpaper_selection(info, "live", thumbnail)
+        elif should_select:
+            clear_wallpaper_selection(refresh_status=False)
+            ui.set_wallpaper_engine_status(None, selected=False)
+        else:
+            thumbnail_ref = (ctk.CTkImage(light_image=thumbnail, dark_image=thumbnail,
+                                          size=(64, 36)) if thumbnail else None)
+            ui.set_wallpaper_engine_status(info, state="live", selected=False,
+                                           image=thumbnail_ref)
+        if should_select:
+            if error_message:
+                update_status(error_message, is_error=True)
+            else:
+                update_status(f"Synced: {info.get('title', 'Wallpaper Engine wallpaper')}")
+
+    threading.Thread(target=inspect_active_wallpaper, daemon=True).start()
 
 def confirm_and_apply():
     color = selected_color.get()
@@ -719,7 +1083,13 @@ def confirm_and_apply():
         except Exception as e:
             messagebox.showerror("Error", f"Failed to set Control Panel colors:\n{e}")
 
-        if wallpaper_path.get():
+        if wallpaper_engine_project_path.get():
+            info = resolve_we_wallpaper_info(wallpaper_engine_project_path.get())
+            if info:
+                apply_we_wallpaper_async(info)
+            else:
+                update_status("Wallpaper Engine project could not be resolved", is_error=True)
+        elif wallpaper_path.get():
             set_wallpaper(wallpaper_path.get())
         restart_explorer_smooth()
         messagebox.showinfo("Accent Applied", f"Applied color: {color.upper()}")
@@ -727,148 +1097,98 @@ def confirm_and_apply():
         messagebox.showerror("Error", "Please choose a valid accent color.")
 
 def launch_we():
-    launch_wallpaper_engine()
+    exe_path = get_wallpaper_engine_exe() or prompt_for_wallpaper_engine()
+    if not exe_path:
+        update_status("Wallpaper Engine was not found", is_error=True)
+        return
+
+    def launch_in_background():
+        try:
+            subprocess.Popen([exe_path], creationflags=_we_process_flags(),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            root.after(0, lambda: update_status("Wallpaper Engine launched"))
+        except Exception as error:
+            root.after(0, lambda detail=str(error): update_status(
+                f"Wallpaper Engine launch failed: {detail}", is_error=True))
+
+    threading.Thread(target=launch_in_background, daemon=True).start()
 
 # GUI Setup
+from theme_switcher_ui import ThemeManagerUI
 
-root = tk.Tk()
-root.title("Windows Theme Manager")
-root.geometry("980x740")
-root.configure(bg="#f3f3f3")
-
-# Vars
-wallpaper_path = tk.StringVar()
-selected_color = tk.StringVar(value="#0078D7")
-optional_color_vars = [tk.StringVar() for _ in range(5)]
-optional_preview_labels = []
-transparency_var = BooleanVar()
-
-# Layout frames
-main_frame = tk.Frame(root, bg="#f3f3f3")
-main_frame.pack(pady=20)
-
-left_frame = tk.Frame(main_frame, bg="#f3f3f3")
-left_frame.pack(side="left", padx=40, anchor="n")
-
-right_frame = tk.Frame(main_frame, bg="#f3f3f3")
-right_frame.pack(side="right", padx=40, anchor="n")
-
-# Left side (Accent + Wallpaper + WE)
-tk.Label(left_frame, text="Accent Color", font=("Segoe UI", 12, "bold"), bg="#f3f3f3").pack(pady=(0, 6))
-
-choose_color_btn = tk.Button(left_frame, text="Choose Accent", command=choose_accent_color, width=20, bg="#0078d7", fg="white", relief="flat")
-choose_color_btn.pack()
-add_hover_effect(choose_color_btn, "#0078d7")
-
-preview_label = tk.Label(left_frame, text="Preview: #0078D7", font=("Segoe UI", 10), bg="#0078D7", fg="white", width=30, height=2)
-preview_label.pack(pady=8)
-
-tk.Label(left_frame, text="Wallpaper", font=("Segoe UI", 12, "bold"), bg="#f3f3f3").pack(pady=(16, 4))
-
-wallpaper_label = tk.Label(left_frame, text="No file selected", fg="gray", bg="#f3f3f3")
-wallpaper_label.pack()
-
-wallpaper_preview_frame = tk.Frame(left_frame, width=300, height=160, bg="#dcdcdc", bd=1, relief="sunken")
-wallpaper_preview_frame.pack_propagate(False)
-wallpaper_preview_frame.pack(pady=6)
-
-wallpaper_preview_label = tk.Label(wallpaper_preview_frame, text="No Preview", fg="gray", bg="#dcdcdc", font=("Segoe UI", 10))
-wallpaper_preview_label.pack(expand=True)
-
-choose_wallpaper_btn = tk.Button(left_frame, text="Choose Wallpaper", command=choose_wallpaper, width=20, bg="#0078d7", fg="white", relief="flat")
-choose_wallpaper_btn.pack(pady=(0, 6))
-add_hover_effect(choose_wallpaper_btn, "#0078d7")
-
-open_we_btn = tk.Button(left_frame, text="Open Wallpaper Engine", command=launch_we, width=20, bg="#6f42c1", fg="white", relief="flat")
-open_we_btn.pack()
-add_hover_effect(open_we_btn, "#6f42c1")
-
-# Right side (Side Colors + Transparency)
-tk.Label(right_frame, text="Side Colors", font=("Segoe UI", 12, "bold"), bg="#f3f3f3").pack(pady=(0, 8))
-
-# Optional side colors
-optional_labels = [
-    "Link and microphone color",
-    "Taskbar focus / Alt+Tab highlight color",
-    "Start button hover (W11 Pro only)",
-    "Settings icons and buttons",
-    "Pop-up window color"
-]
-
-for i, label_text in enumerate(optional_labels):
-    row = tk.Frame(right_frame, bg="#f3f3f3")
-    row.pack(pady=3, anchor="w")
-    tk.Label(row, text=label_text, bg="#f3f3f3", width=36, anchor="w", font=("Segoe UI", 10)).pack(side="left")
-    btn = tk.Button(row, text="Choose", bg="#0078d7", fg="white", relief="flat",
-                    command=lambda idx=i: choose_optional_color(idx))
-    btn.pack(side="left", padx=6)
-    add_hover_effect(btn, "#0078d7")
-    preview = tk.Label(row, text="Not set", bg="#dcdcdc", width=12, font=("Segoe UI", 10))
-    preview.pack(side="left")
-    optional_preview_labels.append(preview)
-
-# Control Panel related side colors
-control_panel_color_labels = [
-    ("Hilight", "Highlight color (selected items)"),
-    ("HotTrackingColor", "Hyperlink hover color"),
-    ("MenuHilight", "Menu selection highlight")
-]
-
-control_panel_color_vars = {}
-control_panel_preview_labels = {}
-
-for key, label in control_panel_color_labels:
-    control_panel_color_vars[key] = tk.StringVar()
-    row = tk.Frame(right_frame, bg="#f3f3f3")
-    row.pack(pady=3, anchor="w")
-    tk.Label(row, text=label, bg="#f3f3f3", width=36, anchor="w", font=("Segoe UI", 10)).pack(side="left")
-    btn = tk.Button(row, text="Choose", bg="#0078d7", fg="white", relief="flat",
-                    command=partial(choose_control_panel_color, key))
-    btn.pack(side="left", padx=6)
-    add_hover_effect(btn, "#0078d7")
-    preview = tk.Label(row, text="Not set", bg="#dcdcdc", width=12, font=("Segoe UI", 10))
-    preview.pack(side="left")
-    control_panel_preview_labels[key] = preview
-
-# Transparency (keep exactly like old one)
-load_transparency_setting()
-transparency_check = ttk.Checkbutton(
-    right_frame,
-    text="Transparency",
-    variable=transparency_var,
-    command=toggle_transparency,
-    style="Switch.TCheckbutton"  # old style preserved
-)
-transparency_check.pack(pady=8)
-
-# Bottom buttons
-button_section = tk.Frame(root, bg="#f3f3f3")
-button_section.pack(pady=12)
-
-apply_btn = tk.Button(button_section, text="Confirm & Apply", command=confirm_and_apply,
-                      bg="#28a745", fg="white", relief="flat", height=2, width=25)
-apply_btn.pack(side="left", padx=16)
-add_hover_effect(apply_btn, "#28a745")
+def _reset_color(kind, key):
+    if kind == "optional":
+        optional_color_vars[key].set("")
+    else:
+        control_panel_color_vars[key].set("")
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Colors",
+                                0, winreg.KEY_SET_VALUE) as registry_key:
+                winreg.DeleteValue(registry_key, key)
+        except FileNotFoundError:
+            pass
+        except Exception as error:
+            messagebox.showerror("Reset failed", f"Could not reset {key}:\n{error}")
+            return
+    update_color_row(kind, key)
+    update_status("Color reset to default")
 
 def do_save_preset():
-    cp_colors = {k: v.get() for k, v in control_panel_color_vars.items()}
-    save_preset(selected_color.get(), wallpaper_path.get(), [v.get() for v in optional_color_vars], cp_colors)
+    cp_colors = {key: value.get() for key, value in control_panel_color_vars.items()}
+    we_info = (resolve_we_wallpaper_info(wallpaper_engine_project_path.get())
+               if wallpaper_engine_project_path.get() else None)
+    save_preset(selected_color.get(), wallpaper_path.get(),
+                [value.get() for value in optional_color_vars], cp_colors, we_info)
 
-save_btn = tk.Button(button_section, text="Save Preset", command=do_save_preset,
-                     relief="flat", bg="#0078d7", fg="white", height=2, width=25)
-save_btn.pack(side="left", padx=16)
-add_hover_effect(save_btn, "#0078d7")
+ui = ThemeManagerUI({
+    "choose_accent": choose_accent_color,
+    "choose_optional": choose_optional_color,
+    "choose_control_panel": choose_control_panel_color,
+    "choose_wallpaper": choose_wallpaper,
+    "launch_wallpaper_engine": launch_we,
+    "sync_wallpaper_engine": lambda: refresh_wallpaper_engine(select=True),
+    "clear_wallpaper_engine": clear_wallpaper_selection,
+    "apply": confirm_and_apply,
+    "save_preset": do_save_preset,
+    "logoff": lambda: ctypes.windll.user32.ExitWindowsEx(0, 0),
+    "toggle_transparency": toggle_transparency,
+    "list_presets": list_valid_presets,
+    "apply_preset": apply_preset,
+    "delete_preset": delete_preset,
+    "reset_color": _reset_color,
+    "load_favorites": load_favorites,
+    "save_favorites": save_favorites,
+}, PRESET_LIMIT)
+root = ui.root
+wallpaper_path = ui.wallpaper_path
+wallpaper_engine_project_path = ui.wallpaper_engine_project_path
+selected_color = ui.selected_color
+optional_color_vars = ui.optional_color_vars
+transparency_var = ui.transparency_var
+we_update_var = ui.we_update_var
+control_panel_color_vars = ui.control_panel_color_vars
+optional_preview_labels = ui.optional_preview_labels
+control_panel_preview_labels = ui.control_panel_preview_labels
+wallpaper_label = ui.wallpaper_label
+wallpaper_preview_label = ui.wallpaper_preview
+preview_label = ui.accent_hex_label
+preset_count_label = ui.preset_count
+preset_frame = ui.preset_frame
+status_label = ui.status_label
+status_dot = ui.status_dot
+apply_btn = ui.apply_button
 
-# Presets list
-presets_container = tk.Frame(root, bg="#f3f3f3")
-presets_container.pack(pady=(16, 10), fill="x")
+def update_accent_ui(color):
+    ui.update_accent(color)
 
-preset_count_label = tk.Label(presets_container, text=f"Saved Presets (0/{PRESET_LIMIT})", font=("Segoe UI", 11, "bold"), bg="#f3f3f3")
-preset_count_label.pack(side="top", pady=(0, 8))
+def update_color_row(kind, key):
+    ui.refresh_color_row(kind, key)
 
-preset_frame = tk.Frame(presets_container, bg="#f3f3f3")
-preset_frame.pack()
+def update_status(message, is_loading=False, is_error=False):
+    ui.update_status(message, is_loading, is_error)
 
+load_transparency_setting()
+update_status("Ready")
 update_preset_viewer()
-
+root.after(300, lambda: refresh_wallpaper_engine(select=False))
 root.mainloop()

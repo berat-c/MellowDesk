@@ -1,0 +1,9 @@
+2026-08-18 16:32:54,095 - INFO - ======================================================================
+2026-08-18 16:32:54,095 - INFO - Windows Theme Switcher Started
+2026-08-18 16:32:54,095 - INFO - ======================================================================
+2026-08-18 16:32:54,581 - INFO - GUI initialization complete, ready for user input
+2026-08-18 16:32:54,723 - INFO - Starting background preset validation on startup
+2026-08-18 16:32:54,724 - INFO - Starting background preset validation
+2026-08-18 16:32:54,727 - INFO - Preset validation complete: 4 valid, 2 invalid
+2026-08-18 16:32:54,727 - WARNING -   Invalid preset: 2_we_config.json: Missing accent_color
+2026-08-18 16:32:54,727 - WARNING -   Invalid preset: favorites.json: Not a dict

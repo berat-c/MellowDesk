@@ -26,14 +26,13 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
     name='MellowDesk',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    exclude_binaries=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -43,4 +42,15 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['assets/mellowdesk.ico'],
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name='MellowDesk',
 )

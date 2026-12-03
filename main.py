@@ -2,6 +2,8 @@ import os
 import json
 import re
 import time
+import shutil
+import sys
 import winreg
 import ctypes
 from tkinter import filedialog, messagebox
@@ -15,6 +17,54 @@ except ImportError as exc:
 from PIL import Image, ImageDraw, ImageOps
 import subprocess
 import threading
+
+def _get_local_low_dir():
+    try:
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        # FOLDERID_LocalAppDataLow = {A520A1A4-1780-4FF6-BD18-167343C5AF16}
+        folder_id = GUID(
+            0xA520A1A4, 0x1780, 0x4FF6,
+            (ctypes.c_ubyte * 8)(0xBD, 0x18, 0x16, 0x73, 0x43, 0xC5, 0xAF, 0x16),
+        )
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+
+        path_ptr = ctypes.c_void_p()
+        if shell32.SHGetKnownFolderPath(
+                ctypes.byref(folder_id), 0, None, ctypes.byref(path_ptr)) == 0:
+            try:
+                if path_ptr.value:
+                    return ctypes.wstring_at(path_ptr.value)
+            finally:
+                ole32.CoTaskMemFree(path_ptr)
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return os.path.normpath(os.path.join(local_app_data, os.pardir, "LocalLow"))
+    return os.path.join(os.path.expanduser("~"), "AppData", "LocalLow")
+
+APP_NAME = "MellowDesk"
+APP_DATA_DIR = os.path.join(_get_local_low_dir(), APP_NAME)
+FAVORITES_FILE = os.path.join(APP_DATA_DIR, "favorites.json")
+WALLPAPER_ENGINE_PATH_FILE = os.path.join(APP_DATA_DIR, "wallpaper_engine_path.txt")
 
 # Utility Functions
 
@@ -76,20 +126,50 @@ def rgb_string_to_hex(s: str) -> str:
         return f"#{r:02x}{g:02x}{b:02x}"
     except Exception:
         return "#000000"
-# File where favorites will be saved
-FAVORITES_FILE = "favorites.json"
+
+
+def _ensure_app_data_dir():
+    os.makedirs(APP_DATA_DIR, exist_ok=True)
+    return APP_DATA_DIR
+
+
+def _legacy_app_dir():
+    """Return the data location used by an older standalone MellowDesk build."""
+    if not getattr(sys, "frozen", False):
+        return None
+    return os.path.dirname(os.path.abspath(sys.executable))
+
+
+def _copy_legacy_data_file(file_name):
+    """Copy one legacy data file into LocalLow without overwriting newer data."""
+    legacy_dir = _legacy_app_dir()
+    if not legacy_dir:
+        return None
+    source = os.path.join(legacy_dir, file_name)
+    destination = os.path.join(APP_DATA_DIR, file_name)
+    if not os.path.isfile(source) or os.path.exists(destination):
+        return None
+    try:
+        _ensure_app_data_dir()
+        shutil.copy2(source, destination)
+        return destination
+    except OSError:
+        return None
 
 def load_favorites():
+    _copy_legacy_data_file("favorites.json")
     if os.path.exists(FAVORITES_FILE):
         try:
             with open(FAVORITES_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                favorites = json.load(f)
+            return favorites if isinstance(favorites, list) else []
         except Exception:
             return []
     return []
 
 def save_favorites(favorites):
     try:
+        _ensure_app_data_dir()
         with open(FAVORITES_FILE, "w", encoding="utf-8") as f:
             json.dump(favorites, f, indent=4)
     except Exception:
@@ -101,7 +181,7 @@ def open_modern_color_picker(initial_color="#0078D7", callback=None):
 
 # Wallpaper Engine Integration
 
-wallpaper_engine_path_file = "wallpaper_engine_path.txt"
+wallpaper_engine_path_file = WALLPAPER_ENGINE_PATH_FILE
 _live_we_info = None
 
 def _read_we_registry_values():
@@ -143,6 +223,7 @@ def _steam_library_paths():
     return libraries
 
 def _saved_we_path():
+    _copy_legacy_data_file("wallpaper_engine_path.txt")
     try:
         with open(wallpaper_engine_path_file, "r", encoding="utf-8-sig") as file:
             path = os.path.expandvars(os.path.expanduser(file.read().strip().strip('"')))
@@ -247,11 +328,15 @@ def get_wallpaper_engine_exe():
     return None
 
 def prompt_for_wallpaper_engine():
-    path = filedialog.askopenfilename(title="Locate Wallpaper Engine Executable",
+    path = filedialog.askopenfilename(title=APP_NAME,
                                       filetypes=[("Executable Files", "*.exe")])
     if path and os.path.isfile(path):
-        with open(wallpaper_engine_path_file, "w", encoding="utf-8") as f:
-            f.write(path)
+        try:
+            _ensure_app_data_dir()
+            with open(wallpaper_engine_path_file, "w", encoding="utf-8") as f:
+                f.write(path)
+        except OSError as error:
+            messagebox.showerror(APP_NAME, f"Could not save the Wallpaper Engine location:\n{error}")
         return path
     return None
 
@@ -266,9 +351,9 @@ def launch_wallpaper_engine():
                              getattr(subprocess, "CREATE_NO_WINDOW", 0),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to launch Wallpaper Engine:\n{e}")
+            messagebox.showerror(APP_NAME, f"Failed to launch Wallpaper Engine:\n{e}")
     else:
-        messagebox.showwarning("Wallpaper Engine Not Found", "Could not find or launch Wallpaper Engine.")
+        messagebox.showwarning(APP_NAME, "Could not find or launch Wallpaper Engine.")
 
 def get_wallpaper_engine_config_path():
     saved_path = _saved_we_path()
@@ -620,7 +705,7 @@ def set_accent_color(hex_color):
         ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, 0, 0, 1000, None)  # WM_SETTINGCHANGE
         ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x031A, 0, 0, 0, 1000, None)  # WM_THEMECHANGED
     except Exception as e:
-        messagebox.showerror("Error", f"Failed to set accent color:\n{e}")
+        messagebox.showerror(APP_NAME, f"Failed to set accent color:\n{e}")
 
 def set_accent_palette(accent_color, optional_colors):
     try:
@@ -652,13 +737,13 @@ def set_accent_palette(accent_color, optional_colors):
                             0, winreg.KEY_SET_VALUE) as key:
             winreg.SetValueEx(key, "AccentPalette", 0, winreg.REG_BINARY, palette)
     except Exception as e:
-        messagebox.showerror("Error", f"Failed to set accent palette:\n{e}")
+        messagebox.showerror(APP_NAME, f"Failed to set accent palette:\n{e}")
 
 def set_wallpaper(image_path):
     try:
         ctypes.windll.user32.SystemParametersInfoW(20, 0, image_path, 3)
     except Exception as e:
-        messagebox.showerror("Error", f"Failed to set wallpaper:\n{e}")
+        messagebox.showerror(APP_NAME, f"Failed to set wallpaper:\n{e}")
 
 def restart_explorer_smooth():
     """Broadcast theme changes first; then restart Explorer to force apply if needed."""
@@ -674,7 +759,7 @@ def restart_explorer_smooth():
         subprocess.Popen(["explorer.exe"], shell=False,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
-        messagebox.showerror("Error", f"Failed to restart Explorer:\n{e}")
+        messagebox.showerror(APP_NAME, f"Failed to restart Explorer:\n{e}")
 
 # Transparency toggle
 def toggle_transparency():
@@ -699,44 +784,69 @@ def load_transparency_setting():
 
 PRESET_LIMIT = 12
 
+def _is_preset_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        return isinstance(data, dict) and "accent_color" in data
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+
+def _migrate_legacy_presets():
+    legacy_dir = _legacy_app_dir()
+    if not legacy_dir or not os.path.isdir(legacy_dir):
+        return
+    for name in os.listdir(legacy_dir):
+        if not name.lower().endswith(".json") or name.lower() == "favorites.json":
+            continue
+        source = os.path.join(legacy_dir, name)
+        destination = os.path.join(APP_DATA_DIR, name)
+        if os.path.exists(destination) or not _is_preset_file(source):
+            continue
+        try:
+            _ensure_app_data_dir()
+            shutil.copy2(source, destination)
+        except OSError:
+            continue
+
+def _preset_filename(name):
+    clean_name = re.sub(r'[<>:"/\\|?*\x00-\x1F]', "_", name).strip().rstrip(". ")
+    reserved_names = {"favorites", "wallpaper_engine_path"}
+    if not clean_name or clean_name.casefold() in reserved_names:
+        return None
+    return f"{clean_name}.json"
+
 def list_valid_presets():
+    _migrate_legacy_presets()
     files = []
-    for f in os.listdir(os.getcwd()):
-        if f.lower().endswith(".json"):
-            path = os.path.join(os.getcwd(), f)
-            try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                if isinstance(data, dict) and "accent_color" in data:
-                    files.append(f)
-            except Exception:
-                continue
-    return sorted(files)
+    if not os.path.isdir(APP_DATA_DIR):
+        return files
+    for name in os.listdir(APP_DATA_DIR):
+        if name.lower().endswith(".json") and name.lower() != "favorites.json":
+            path = os.path.join(APP_DATA_DIR, name)
+            if _is_preset_file(path):
+                files.append(path)
+    return sorted(files, key=lambda path: os.path.basename(path).lower())
 
 def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors,
                 wallpaper_engine_info=None):
     preset_files = list_valid_presets()
     if len(preset_files) >= PRESET_LIMIT:
-        messagebox.showerror("Limit Reached", f"You can only save up to {PRESET_LIMIT} presets.")
+        messagebox.showerror(APP_NAME, f"You can only save up to {PRESET_LIMIT} presets.")
         return
 
     if not accent_color or not is_valid_hex(accent_color):
-        messagebox.showerror("Error", "Please select a valid accent color before saving the preset.")
+        messagebox.showerror(APP_NAME, "Please select a valid accent color before saving the preset.")
         return
 
     def show_custom_preset_naming_popup():
         popup = ctk.CTkToplevel(root)
-        popup.title("Save Preset")
+        popup.title(APP_NAME)
         ui.apply_window_icon(popup)
-        popup.geometry("360x190")
         popup.configure(fg_color="#111318")
         popup.resizable(False, False)
         popup.transient(root)
         popup.grab_set()
-
-        x = root.winfo_rootx() + root.winfo_width() // 2 - 180
-        y = root.winfo_rooty() + root.winfo_height() // 2 - 95
-        popup.geometry(f"+{x}+{y}")
 
         ctk.CTkLabel(popup, text="Name this preset", text_color="#F3F4F6",
                      font=("Segoe UI", 15, "bold")).pack(pady=(18, 8))
@@ -748,9 +858,13 @@ def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors,
         def on_confirm():
             name = entry.get().strip()
             if name:
-                filename = f"{name}.json"
-                if os.path.exists(filename):
-                    if not messagebox.askyesno("Overwrite?", f"'{name}' already exists.\nDo you want to overwrite it?", parent=popup):
+                filename = _preset_filename(name)
+                if not filename:
+                    messagebox.showerror(APP_NAME, "Enter a valid preset name.", parent=popup)
+                    return
+                preset_path = os.path.join(APP_DATA_DIR, filename)
+                if os.path.exists(preset_path):
+                    if not messagebox.askyesno(APP_NAME, f"'{name}' already exists.\nDo you want to overwrite it?", parent=popup):
                         return
                 preset_data = {
                     "accent_color": accent_color,
@@ -767,12 +881,13 @@ def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors,
                     "we_config": read_we_config()
                 }
                 try:
-                    with open(filename, "w", encoding="utf-8") as f:
+                    _ensure_app_data_dir()
+                    with open(preset_path, "w", encoding="utf-8") as f:
                         json.dump(preset_data, f, indent=4)
                     update_preset_viewer()
-                    messagebox.showinfo("Preset Saved", f"Saved preset: {filename}")
+                    messagebox.showinfo(APP_NAME, f"Saved preset: {filename}")
                 except Exception as e:
-                    messagebox.showerror("Error", f"Failed to save preset:\n{e}")
+                    messagebox.showerror(APP_NAME, f"Failed to save preset:\n{e}")
                 finally:
                     popup.destroy()
 
@@ -790,6 +905,8 @@ def save_preset(accent_color, wallpaper, optional_colors, control_panel_colors,
                   font=("Segoe UI", 11), fg_color="#222733",
                   hover_color="#2B3140", width=100, height=35,
                   corner_radius=8).pack(side="left", padx=6)
+        ui._fit_window_to_work_area(popup, minimum_width=360)
+        ui._dark_titlebar(popup)
 
     show_custom_preset_naming_popup()
 
@@ -798,18 +915,18 @@ def load_preset(preset_file):
         with open(preset_file, "r", encoding="utf-8") as file:
             return json.load(file)
     except Exception as e:
-        messagebox.showerror("Error", f"Failed to load preset:\n{e}")
+        messagebox.showerror(APP_NAME, f"Failed to load preset:\n{e}")
         return None
 
 def delete_preset(preset_file):
     if not os.path.exists(preset_file):
         return
-    if messagebox.askyesno("Delete Preset", f"Are you sure you want to delete '{os.path.basename(preset_file)}'?"):
+    if messagebox.askyesno(APP_NAME, f"Are you sure you want to delete '{os.path.basename(preset_file)}'?"):
         try:
             os.remove(preset_file)
             update_preset_viewer()
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to delete preset:\n{e}")
+            messagebox.showerror(APP_NAME, f"Failed to delete preset:\n{e}")
 
 def apply_preset(preset_file):
     preset = load_preset(preset_file)
@@ -835,7 +952,7 @@ def apply_preset(preset_file):
             wallpaper_engine_info["type"] = saved_we_info["type"]
 
     if not is_valid_hex(accent_color):
-        messagebox.showerror("Error", "Invalid accent color in preset.")
+        messagebox.showerror(APP_NAME, "Invalid accent color in preset.")
         return
 
     # UI sync
@@ -865,7 +982,7 @@ def apply_preset(preset_file):
                 if v:
                     winreg.SetValueEx(key, k, 0, winreg.REG_SZ, v)
     except Exception as e:
-        messagebox.showerror("Error", f"Failed to set Control Panel colors:\n{e}")
+        messagebox.showerror(APP_NAME, f"Failed to set Control Panel colors:\n{e}")
 
     if wallpaper_engine_info:
         set_we_wallpaper_selection(wallpaper_engine_info, "saved")
@@ -877,8 +994,9 @@ def apply_preset(preset_file):
         clear_wallpaper_selection(refresh_status=False)
 
     restart_explorer_smooth()
-    update_status(f"Applied preset: {os.path.splitext(preset_file)[0]}")
-    messagebox.showinfo("Preset Applied", f"Applied preset: {os.path.splitext(preset_file)[0]}")
+    preset_name = os.path.splitext(os.path.basename(preset_file))[0]
+    update_status(f"Applied preset: {preset_name}")
+    messagebox.showinfo(APP_NAME, f"Applied preset: {preset_name}")
 
 def update_preset_viewer():
     ui.refresh_presets()
@@ -913,13 +1031,13 @@ def choose_control_panel_color(key_name, initial_color=None):
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Colors", 0, winreg.KEY_SET_VALUE) as key:
                 winreg.SetValueEx(key, key_name, 0, winreg.REG_SZ, rgb_string)
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to set {key_name}:\n{e}")
+            messagebox.showerror(APP_NAME, f"Failed to set {key_name}:\n{e}")
 
     open_modern_color_picker(initial_color=initial_hex, callback=on_pick)
 
 def choose_wallpaper():
     path = filedialog.askopenfilename(
-        title="Select Wallpaper",
+        title=APP_NAME,
         filetypes=[("Image Files", "*.jpg *.jpeg *.png *.bmp *.gif")])
     if path:
         set_static_wallpaper(path)
@@ -1081,7 +1199,7 @@ def confirm_and_apply():
                     if val:
                         winreg.SetValueEx(key, k, 0, winreg.REG_SZ, val)
         except Exception as e:
-            messagebox.showerror("Error", f"Failed to set Control Panel colors:\n{e}")
+            messagebox.showerror(APP_NAME, f"Failed to set Control Panel colors:\n{e}")
 
         if wallpaper_engine_project_path.get():
             info = resolve_we_wallpaper_info(wallpaper_engine_project_path.get())
@@ -1092,9 +1210,9 @@ def confirm_and_apply():
         elif wallpaper_path.get():
             set_wallpaper(wallpaper_path.get())
         restart_explorer_smooth()
-        messagebox.showinfo("Accent Applied", f"Applied color: {color.upper()}")
+        messagebox.showinfo(APP_NAME, f"Applied color: {color.upper()}")
     else:
-        messagebox.showerror("Error", "Please choose a valid accent color.")
+        messagebox.showerror(APP_NAME, "Please choose a valid accent color.")
 
 def launch_we():
     exe_path = get_wallpaper_engine_exe() or prompt_for_wallpaper_engine()
@@ -1128,7 +1246,7 @@ def _reset_color(kind, key):
         except FileNotFoundError:
             pass
         except Exception as error:
-            messagebox.showerror("Reset failed", f"Could not reset {key}:\n{error}")
+            messagebox.showerror(APP_NAME, f"Could not reset {key}:\n{error}")
             return
     update_color_row(kind, key)
     update_status("Color reset to default")

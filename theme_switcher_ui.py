@@ -525,7 +525,7 @@ class ThemeManagerUI:
 
     def _confirm_sign_out(self):
         popup = ctk.CTkToplevel(self.root)
-        popup.title("Sign out")
+        popup.title(self.APP_NAME)
         popup.resizable(False, False)
         popup.configure(fg_color=self.BG)
         popup.transient(self.root)
@@ -738,7 +738,7 @@ class ThemeManagerUI:
                              row=0, column=0, columnspan=4, sticky="w", padx=4, pady=5)
             return
         for index, path in enumerate(files):
-            name = os.path.splitext(path)[0]
+            name = os.path.splitext(os.path.basename(path))[0]
             color = self._preset_color(path)
             chip = ctk.CTkFrame(self.preset_frame, fg_color=self.PILL,
                                 corner_radius=8, height=31)
@@ -780,14 +780,17 @@ class ThemeManagerUI:
         self.wallpaper_image = image
 
     def open_color_picker(self, initial_color, callback=None):
-        width, hue_height, square_height = 456, 18, 150
+        _, _, work_width, work_height = self._desktop_work_area(self.root)
+        width = min(456, max(320, work_width - 70))
+        body_height = min(450, max(300, work_height - 150))
+        hue_height, square_height = 18, 150
         colors = self.cb["load_favorites"]()
         colors = list(dict.fromkeys(
             value.upper() for value in colors
             if isinstance(value, str) and self._valid_hex(value)))[:16]
         selected = initial_color.upper() if self._valid_hex(initial_color) else self.ACCENT
         popup = ctk.CTkToplevel(self.root)
-        popup.title("Choose a color")
+        popup.title(self.APP_NAME)
         popup.configure(fg_color=self.BG)
         self.apply_window_icon(popup)
         popup.resizable(False, False)
@@ -802,7 +805,14 @@ class ThemeManagerUI:
                      text_color=self.MUTED, font=("Segoe UI", 11)).pack(
                          anchor="w", padx=18, pady=(2, 12))
 
-        content = ctk.CTkFrame(popup, fg_color="transparent", corner_radius=0)
+        # Keep the header and action buttons visible while the picker body scrolls.
+        # Saving a favorite changes the body's height; a scrollable body prevents it
+        # from growing over the footer on scaled or smaller displays.
+        content = ctk.CTkScrollableFrame(
+            popup, width=width + 2, height=body_height, corner_radius=0,
+            fg_color="transparent", scrollbar_button_color=self.PILL,
+            scrollbar_button_hover_color=self.PILL_HOVER,
+        )
         content.pack(fill="both", expand=True, padx=16, pady=12)
         summary = ctk.CTkFrame(content, fg_color=self.SURFACE, corner_radius=10,
                                border_width=1, border_color=self.BORDER, height=72)
@@ -1109,7 +1119,7 @@ class ThemeManagerUI:
         draw_favorites()
         sync_hex()
         entry.focus_set()
-        self._fit_window_to_work_area(popup, minimum_width=500)
+        self._fit_window_to_work_area(popup, minimum_width=min(500, work_width))
         self._dark_titlebar(popup)
 
     @staticmethod

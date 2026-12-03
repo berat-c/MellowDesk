@@ -12,6 +12,10 @@ from PIL import Image, ImageDraw, ImageTk
 
 
 class ThemeManagerUI:
+    APP_NAME = "MellowDesk"
+    APP_TAGLINE = "Your desktop personalization workspace."
+    APP_USER_MODEL_ID = "MellowDesk.Personalization.1"
+
     _hue_base_img: Image.Image
     _sv_base_img: Image.Image
     _hue_photo: ImageTk.PhotoImage
@@ -35,7 +39,7 @@ class ThemeManagerUI:
         self.preset_limit = preset_limit
         self._icon_path = self._resource_path(os.path.join("assets", "mellowdesk.ico"))
         self.root = ctk.CTk()
-        self.root.title("MellowDesk")
+        self.root.title(self.APP_NAME)
         self.root.configure(fg_color=self.BG)
         self.apply_window_icon(self.root)
 
@@ -70,7 +74,7 @@ class ThemeManagerUI:
     def _set_app_user_model_id():
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                "MellowDesk.ThemeManager.1")
+                ThemeManagerUI.APP_USER_MODEL_ID)
         except (AttributeError, OSError, TypeError):
             pass
 
@@ -133,10 +137,10 @@ class ThemeManagerUI:
     def _build_header(self):
         header = ctk.CTkFrame(self.root, fg_color="transparent", corner_radius=0)
         header.pack(fill="x", padx=18, pady=(11, 3))
-        ctk.CTkLabel(header, text="MellowDesk", text_color=self.TEXT,
+        ctk.CTkLabel(header, text=self.APP_NAME, text_color=self.TEXT,
                      font=("Segoe UI", 20, "bold")).pack(anchor="w")
         ctk.CTkLabel(header,
-                     text="Personalize your accent, system colors, and wallpaper in one place.",
+                     text=self.APP_TAGLINE,
                      text_color=self.MUTED, font=("Segoe UI", 12)).pack(anchor="w", pady=(1, 0))
 
     def _build_main_grid(self):

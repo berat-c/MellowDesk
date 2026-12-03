@@ -1,4 +1,18 @@
 # MellowDesk
 
-Regenerate the Windows icon with `python build_icon.py`. Build the GUI executable with
-`pyinstaller --noconfirm "Windows Theme Switcher.spec"` or `pyinstaller --noconfirm main.spec`.
+MellowDesk is a Windows desktop-personalization workspace for setting accent and system
+colors, managing wallpapers, and saving reusable visual presets.
+
+## Build
+
+Regenerate the MellowDesk icon with:
+
+```powershell
+python build_icon.py
+```
+
+Build the MellowDesk GUI executable with:
+
+```powershell
+pyinstaller --noconfirm MellowDesk.spec
+```
